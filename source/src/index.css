@@ -1,0 +1,32 @@
+:root {
+  --bg: #070b14;
+  --card: #0d1424;
+  --sidebar: #0a101d;
+  --border: #1d2a44;
+  --fg: #e8effa;
+  --muted: #8699b8;
+  --primary: #38bdf8;
+  --accent: #152238;
+  --success: #22c55e;
+  --warning: #f59e0b;
+  --error: #ef4444;
+  --mneme: #a78bfa;
+}
+* { box-sizing: border-box; }
+html, body, #root { height: 100%; margin: 0; padding: 0; background: var(--bg); color: var(--fg); font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; font-size: 13px; }
+.num { font-variant-numeric: tabular-nums; }
+.ai-header { background: radial-gradient(600px 110px at 12% 0%, rgba(56,189,248,.13), transparent 70%), radial-gradient(500px 110px at 84% 0%, rgba(167,139,250,.10), transparent 70%), var(--card); }
+.ai-orb { background: linear-gradient(135deg, #38bdf8, #818cf8, #a78bfa); box-shadow: 0 0 16px rgba(56,189,248,.35); }
+.splitter-v { width: 6px; cursor: col-resize; position: relative; flex-shrink: 0; }
+.splitter-v::after { content: ''; position: absolute; top: 0; bottom: 0; left: 2.5px; width: 1px; background: var(--border); }
+.splitter-v:hover::after { background: var(--primary); width: 2px; left: 2px; }
+button { cursor: pointer; font: inherit; color: inherit; }
+@keyframes aiFadeIn { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+@media (max-width: 1120px) {
+  .console-body { flex-direction: column; overflow: auto; }
+  .console-body > nav, .console-body > main, .console-body > aside { width: 100% !important; min-width: 0 !important; min-height: 460px; }
+  .twin-cockpit { grid-template-columns: 1fr !important; overflow: auto !important; }
+  .splitter-v { display: none; }
+}
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }

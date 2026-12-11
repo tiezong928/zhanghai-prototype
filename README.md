@@ -1,9 +1,13 @@
-# 章亥原型（Zhanghai Prototype）
+# 章亥 AI · 一体化运营协同台
 
-可点击的 **章亥（Zhanghai）运营协同台** 原型，用于产品介绍和演示。
+本仓库是 **章亥 AI 一体化运营协同台** 的 React 原型，包含 **179 实测回放**。
 
-打开仓库根目录的 [`index.html`](./index.html)，或访问 GitHub Pages：
+2026-12-11，这个 React 原型替换了此前的单文件原型。
 
-https://tiezong928.github.io/zhanghai-prototype/
+在线演示：https://tiezong928.github.io/zhanghai-prototype/
 
-这是沙箱演示，不是正式的 zhanghai-plan 站点，也不使用该仓库的 GitHub Pages。原型是单个静态 HTML 文件，没有构建步骤，也不连接正式后端。
+源码在 [`source/`](./source/)。本地运行：
+
+```bash
+cd source && npm install && npm run dev
+```
