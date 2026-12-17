@@ -5,9 +5,9 @@ import { computeGlosa, computeHeadways, headwayBalanceScore } from './aiEngine';
 import { clamp, getSegmentWaterInfo, lightState, type TwinSimState } from './twinRenderer';
 
 export function createInitialBuses(dir: RouteDirection = 'up'): TwinVehicleFrame[] {
-  const drivers: Array<{ id: string; name: string; style: 'good' | 'fast' | 'slow'; score: number; bias: number }> = [
+  const drivers: Array<{ id: string; name: string; style: 'good' | 'fast' | 'slow'; score: number; bias: number; isAutonomous?: boolean; vehicleId?: string }> = [
     { id: 'd1', name: '张建国师傅', style: 'good', score: 96, bias: 0 },
-    { id: 'd2', name: '李大伟师傅', style: 'good', score: 94, bias: 0.4 },
+    { id: 'auto1', name: '无人驾驶 · L4', style: 'good', score: 100, bias: 0, isAutonomous: true, vehicleId: '179-A1' },
     { id: 'd3', name: '陈志强师傅', style: 'fast', score: 54, bias: 9.2 },
     { id: 'd4', name: '王秀英师傅', style: 'good', score: 95, bias: -0.4 },
     { id: 'd5', name: '刘强师傅', style: 'slow', score: 61, bias: -7.5 },
@@ -15,7 +15,7 @@ export function createInitialBuses(dir: RouteDirection = 'up'): TwinVehicleFrame
   const { segments } = getRoute179Data(dir);
   const n = segments.length;
   return drivers.map((d, i) => ({
-    vehicleId: `179-0${i * 2 + 1}`,
+    vehicleId: d.vehicleId ?? `179-0${i * 2 + 1}`,
     driverId: d.id,
     driverName: d.name,
     style: d.style,
@@ -34,9 +34,12 @@ export function createInitialBuses(dir: RouteDirection = 'up'): TwinVehicleFrame
     capacity: 55,
     rawGpsPos: (i * (n / drivers.length) + 0.12) % n,
     rawGpsAgeSec: i * 2,
-    intentText: '遵循建议车速巡航',
+    intentText: d.isAutonomous ? '🤖 L4 规划直写巡航（ODD 正常）' : '遵循建议车速巡航',
     frontGapM: 95,
-    socPct: [84, 79, 72, 88, 28][i] ?? 80,
+    socPct: [84, 86, 72, 88, 28][i] ?? 80,
+    isAutonomous: Boolean(d.isAutonomous),
+    oddStatus: d.isAutonomous ? 'in_odd' : undefined,
+    remoteOperator: d.isAutonomous ? '远程安全员·林涛 (1拖3)' : undefined,
   }));
 }
 
@@ -195,6 +198,20 @@ export function stepTwinSim(
     b.waterCm = water.depthCm;
     b.waterPenaltyPct = water.penaltyPct;
 
+    // 无人驾驶公交 ODD 运行设计域边界检测（暴雨深积水超出 ODD → 安全靠边降级并请求远程安全员接管）
+    if (b.isAutonomous) {
+      if (st.weather === 'storm' && (water.depthCm >= 12 || !seg.tunnel)) {
+        b.oddStatus = 'out_of_odd';
+        b.oddReason = `暴雨积水 ${water.depthCm.toFixed(0)}cm 超出 ODD 边界`;
+      } else if (st.weather === 'rain' && water.depthCm >= 8) {
+        b.oddStatus = 'near_odd';
+        b.oddReason = `中雨积水 ${water.depthCm.toFixed(0)}cm 临近 ODD`;
+      } else {
+        b.oddStatus = 'in_odd';
+        b.oddReason = undefined;
+      }
+    }
+
     // Mneme v2.1 实效：优先应用实时观测闭环标定值，否则回落上行首段标定 120s
     const overrideP50 = mnemeVersion === 'v2.1' ? liveP50Overrides?.[seg.segmentId] : undefined;
     const effectiveP50 = overrideP50 ?? (mnemeVersion === 'v2.1' && st.direction === 'up' && seg.seq === 1 ? 120 : seg.p50Sec);
@@ -232,6 +249,12 @@ export function stepTwinSim(
         b.recMin = Math.max(6, gl.advisedKmh - 2);
         b.recMax = gl.advisedKmh + 3;
       }
+    }
+
+    if (b.isAutonomous && b.oddStatus === 'out_of_odd') {
+      target = Math.min(target, 5);
+      b.recMin = 0;
+      b.recMax = 6;
     }
 
     if (bypassActive) {

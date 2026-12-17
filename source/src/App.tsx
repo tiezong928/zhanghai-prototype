@@ -1,11 +1,14 @@
-import React, { useRef, useState } from 'react';
-import { parseChatCommand } from './components/chatRouter';
+import React, { useEffect, useRef, useState } from 'react';
+import { parseChatCommands } from './components/chatRouter';
+import { CommandPaletteModal } from './components/CommandPaletteModal';
+import { CrisisWarRoom, type CrisisPlanChoice } from './components/CrisisWarRoom';
+import { FleetOverviewModal } from './components/FleetOverviewModal';
 import { MnemeIterPanel } from './components/MnemeIterPanel';
 import { SegmentTwinCanvas, type MnemeLiveObs } from './components/SegmentTwinCanvas';
 import { ShiftReportModal } from './components/ShiftReportModal';
 import { ThemisPanel } from './components/ThemisPanel';
 import { VirtualGroupChat } from './components/VirtualGroupChat';
-import type { BotMessage, LiveKpiMetrics, ThemisAuditEntry, ThemisPolicy, TwinControlHandle, TwinVehicleFrame } from './types/zhanghai';
+import type { BotMessage, CounterfactualResult, LiveKpiMetrics, ThemisAuditEntry, ThemisPolicy, TwinControlHandle, TwinVehicleFrame } from './types/zhanghai';
 
 type RoomId = 'elena' | 'g_179' | 'p_plan' | 'p_safe' | 'p_mech' | 'p_yard';
 
@@ -171,17 +174,65 @@ const INITIAL_AUDITS: ThemisAuditEntry[] = [
   { id: 'a2', time: '07:42', source: 'Elena', action: '绿波车速引导与建议车速提醒进入常规放行白名单', verdict: 'pass' },
 ];
 
+const route = ['normal','blocked','surge','storm','gps'] as const;
+const durations = [10,12,12,24,14];
 export default function App() {
   const twinRef = useRef<TwinControlHandle | null>(null);
   const [activeRoom, setActiveRoom] = useState<RoomId>('g_179');
   const [unread, setUnread] = useState<Partial<Record<RoomId, number>>>({});
-  const [rightTab, setRightTab] = useState<'chat' | 'themis' | 'mneme'>('chat');
+  const [rightTab, setRightTab] = useState<'ai' | 'chat' | 'themis' | 'mneme'>('ai');
+  const [dock,setDock] = useState<HTMLDivElement|null>(null);
   const [activePlaybook, setActivePlaybook] = useState<'normal' | 'storm' | 'surge' | 'blocked' | 'gps'>('normal');
   const [mnemeVersion, setMnemeVersion] = useState<'v2.0' | 'v2.1'>('v2.0');
   const [liveObservations, setLiveObservations] = useState<MnemeLiveObs[]>([]);
   const [liveP50Overrides, setLiveP50Overrides] = useState<Record<string, number>>({});
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
+  const [fleetOpen, setFleetOpen] = useState(false);
+  const [cmdOpen, setCmdOpen] = useState(false);
+  const [thinkingText, setThinkingText] = useState<string | null>(null);
+  const [crisisMode, setCrisisMode] = useState(false);
+  const [crisisCf, setCrisisCf] = useState<CounterfactualResult | null>(null);
+  const [crisisDecision, setCrisisDecision] = useState<CrisisPlanChoice | null>(null);
+  const [brainPulse, setBrainPulse] = useState<{ zone: 'thought' | 'brake' | 'memory'; label: string; nonce: number } | null>(null);
+  const [tour, setTour] = useState<'idle'|'playing'|'paused'|'done'>('idle');
+  const tourRunning = tour === 'playing';
+  const [remaining, setRemaining] = useState(0);
+  const sceneIndex = route.indexOf(activePlaybook);
+  const [voiceOn, setVoiceOn] = useState(false);
+  const [narratorLine, setNarratorLine] = useState<string | null>(null);
+  const voiceOnRef = useRef(false);
+  voiceOnRef.current = voiceOn;
+
+  const speakNarration = (line: string) => {
+    setNarratorLine(line);
+    if (voiceOnRef.current && typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel();
+        const u = new SpeechSynthesisUtterance(line);
+        u.lang = 'zh-CN';
+        u.rate = 1.06;
+        window.speechSynthesis.speak(u);
+      } catch {
+        // 忽略部分无语音引擎环境异常
+      }
+    }
+  };
+
+  const pulseBrain = (zone: 'thought' | 'brake' | 'memory', label: string) => {
+    setBrainPulse({ zone, label, nonce: Date.now() + Math.random() });
+  };
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCmdOpen((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
   const [kpi, setKpi] = useState<LiveKpiMetrics>({
     onTimeRate: 100,
     onTimeSamples: 0,
@@ -229,19 +280,26 @@ export default function App() {
     setUnread((u) => ({ ...u, [id]: 0 }));
   };
 
-  // 一键端到端联动运营剧本：同步编排 主屏孪生 + 右侧协同群 + Themis 审批 + 跨角色工单
-  const triggerPlaybook = (id: 'normal' | 'storm' | 'surge' | 'blocked' | 'gps') => {
+  // 一键端到端联动运营剧本：同步编排 三屏联动（思维投影 + 3D 路面 + 全线走廊）+ 右侧协同/作战室
+  const triggerPlaybook = (id: 'normal' | 'storm' | 'surge' | 'blocked' | 'gps', fromTour = false) => {
+    setRemaining(durations[route.indexOf(id)]);
+    if (!fromTour) setTour('idle');
     setActivePlaybook(id);
     setActiveRoom('g_179');
-    setRightTab('chat');
+    setRightTab(id === 'storm' ? 'chat' : 'ai');
     setUnread((u) => ({ ...u, g_179: 0 }));
+    twinRef.current?.clearScenarios();
+    twinRef.current?.setViewMode('tri');
 
     if (id === 'normal') {
+      setCrisisMode(false);
+      setCrisisDecision(null);
       twinRef.current?.setGpsReplay(false);
       twinRef.current?.setDirection('up');
       twinRef.current?.setWeather('clear');
-      twinRef.current?.setViewMode('fsd');
-      twinRef.current?.setAutopilot(false);
+      twinRef.current?.setAutonomyLevel('L4');
+      twinRef.current?.focusBusByQuery('张建国');
+      speakNarration('早高峰 179 路 5 台车在线平稳运行，绿波引导与微调指令由 L4 自动下发至车载终端，全线无大间隔、无串车，调度员无需介入。');
       pushMsg({
         roomId: 'g_179',
         fromId: 'elena',
@@ -249,38 +307,46 @@ export default function App() {
         fromAv: 'E',
         fromCol: '#a78bfa',
         isBot: true,
-        text: '【剧本已切换：☀ 早高峰常态运行】179 路上行恢复晴天常态，首段灯2 按早高峰实测配时（G60/R210）运行，可在主屏左下观察绿波引导与控速决策。',
+        text: '【三屏联动 · ☀ 早高峰常态自治】179 路上行恢复晴天常态：左脑回归静息反射，右上 3D 路面顺绿波平稳前行，下方全线走廊 5 车车距均衡。',
+        actions: [
+          { label: '🚧 演练违停 S 形借道', prompt: '演练违停占道', tone: 'warn' },
+          { label: '📈 切到时空图', prompt: '切到时空图看看', tone: 'primary' },
+        ],
       });
-    } else if (id === 'storm') {
-      twinRef.current?.setGpsReplay(false);
-      twinRef.current?.setDirection('up');
-      twinRef.current?.setWeather('storm');
-      twinRef.current?.setViewMode('fsd');
-      twinRef.current?.focusBusByQuery('陈志强');
-      pushMsg({
-        roomId: 'g_179',
-        fromId: 'p_safe',
-        fromName: '安全员',
-        fromAv: '安',
-        fromCol: '#f59e0b',
-        isBot: true,
-        text: '【剧本触发：🌊 暴雨低洼涉水应急】气象预警升级为暴雨！已自动聚焦低洼深积水段车辆，请管理者审批是否启动全线涉水应急预案并开启 AI 自动执行：',
-        mneme: '低洼易涝假设：长生桥下穿 / 双谷弯道 / 肥料厂 / 广阳政府窄路（18–24cm）',
-        themis: '涉水安全红线已自动限速 -45%～-55%，全线自动执行需人工确认',
-        approval: {
-          title: '启动 179 路暴雨应急预案',
-          summary: '1) 保持暴雨分路段涉水限速；2) 开启 Elena AI 自动执行；3) 电子站牌同步挂出涉水透明告知。',
-          actionId: 'storm_plan',
-          status: 'pending',
-        },
-      });
-    } else if (id === 'surge') {
+    } else if (id === 'blocked') {
+      setCrisisMode(false);
+      setCrisisDecision(null);
       twinRef.current?.setGpsReplay(false);
       twinRef.current?.setDirection('up');
       twinRef.current?.setWeather('clear');
-      twinRef.current?.setViewMode('fsd');
+      twinRef.current?.focusBusByQuery('张建国');
+      twinRef.current?.injectScenario('blocked_lane');
+      pulseBrain('brake', 'Themis · 借道限速 ≤ 18 km/h');
+      speakNarration('前车视觉上报前方公交道违停占道，系统已向车载终端推送缓行借道提示，Themis 守住 18 公里涉险限速底线，并同步修正后车到站预告。');
+      pushMsg({
+        roomId: 'g_179',
+        fromId: 'elena',
+        fromName: 'Elena 总调度',
+        fromAv: 'E',
+        fromCol: '#a78bfa',
+        isBot: true,
+        text: '【三屏联动 · 🚧 公交道违停 S 形借道】前车视觉捕获前方双闪违停占道！左脑前额叶已比较绕行与等待耗时并由 Themis 截断超速分支，右上 3D 路面同步生成紫色 S 形借道轨迹，下方全线走廊已向后车广播修正 ETA。',
+        themis: '借道限速 ≤ 18 km/h 合规 ✓',
+        actions: [
+          { label: '📈 切到时空图看影响', prompt: '切到时空图看看', tone: 'primary' },
+          { label: '✦ 追问因果归因', prompt: '请对 179-01 做物理因果归因', tone: 'success' },
+        ],
+      });
+    } else if (id === 'surge') {
+      setCrisisMode(false);
+      setCrisisDecision(null);
+      twinRef.current?.setGpsReplay(false);
+      twinRef.current?.setDirection('up');
+      twinRef.current?.setWeather('clear');
       twinRef.current?.focusBusByQuery('张建国');
       twinRef.current?.injectScenario('pax_surge');
+      pulseBrain('thought', 'Elena · 估算后车运力与留客');
+      speakNarration('轨道 6 号线早高峰出站波峰涌入长生桥站，L4 自动向后车车载端下发赶点补位提示，并在电子站牌同步预告下一班空座时间。');
       pushMsg({
         roomId: 'g_179',
         fromId: 'p_yard',
@@ -288,27 +354,32 @@ export default function App() {
         fromAv: '场',
         fromCol: '#60a5fa',
         isBot: true,
-        text: '【剧本触发：🚇 轨道换乘大客流】轨道 6 号线刚到站，下游站台瞬间涌入 +18 名候车乘客！主屏已亮起紫色客流脉冲，Elena 正在左下决策流生成「后车加速补位」方案，可切到「🚏 电子站牌」看乘客端满载预告。',
-        themis: '乘客侧透明告知已触发 ✓',
+        text: '【三屏联动 · 🚇 轨道换乘大客流】轨道换乘客流集中到站！左脑感知节点已唤起运力推演并由 Themis 限制超载，下方全线走廊对应站台亮起紫色客流脉冲，Elena 正调度后车加速补位。',
+        themis: '乘客侧透明告知与防超载红线已生效 ✓',
+        actions: [
+          { label: '🚏 看乘客电子站牌告知', prompt: '打开乘客电子站牌', tone: 'primary' },
+          { label: '✦ 一键采纳补位建议', prompt: '一键采纳全部建议', tone: 'success' },
+        ],
       });
-    } else if (id === 'blocked') {
+    } else if (id === 'storm') {
       twinRef.current?.setGpsReplay(false);
       twinRef.current?.setDirection('up');
-      twinRef.current?.setViewMode('fsd');
-      twinRef.current?.injectScenario('blocked_lane');
-      pushMsg({
-        roomId: 'g_179',
-        fromId: 'elena',
-        fromName: 'Elena 总调度',
-        fromAv: 'E',
-        fromCol: '#a78bfa',
-        isBot: true,
-        text: '【剧本触发：🚧 公交道违停占道协同】前车视觉识别前方双闪违停占道！主屏 FSD 已生成紫色 S 形借道轨迹，并通过群体感知广播同步修正后车 ETA。',
-        themis: '借道限速 ≤ 18 km/h 合规 ✓',
-      });
+      twinRef.current?.setWeather('storm');
+      twinRef.current?.focusBusByQuery('陈志强');
+      twinRef.current?.injectScenario('pax_surge');
+      const cf = twinRef.current?.runWhatIf(20, 'storm') ?? null;
+      setCrisisCf(cf);
+      setCrisisDecision(null);
+      setCrisisMode(true);
+      pulseBrain('brake', 'Themis · 涉水红线激活');
+      speakNarration('暴雨深积水叠加大客流与 179-09 低电量三重并发，安机、成本、服务三方智能体已按车公里与滞留红线完成 3 轮博弈，收敛出高峰区间短驳方案，请值班主管最终裁决。');
     } else if (id === 'gps') {
-      twinRef.current?.setViewMode('fsd');
+      setCrisisMode(false);
+      setCrisisDecision(null);
+      twinRef.current?.setWeather('clear');
       twinRef.current?.setGpsReplay(true);
+      pulseBrain('memory', 'Mneme · 载入 04-03 实测轨迹');
+      speakNarration('切换至 2023 年 4 月 3 日周一早高峰实测切片，用 5 台真车牌的 10 秒 GPS 轨迹逐帧核对站段标准运行时间，反哺明日行车计划。');
       pushMsg({
         roomId: 'g_179',
         fromId: 'L179',
@@ -316,11 +387,35 @@ export default function App() {
         fromAv: '179',
         fromCol: '#38bdf8',
         isBot: true,
-        text: '【剧本触发：📡 04-03 实测 GPS 复盘】已载入 gps_179.sqlite 2023-04-03（周一早高峰 07:35–08:05）5 台真实车牌在途车（渝BQ7513 等），可拖动主屏绿色时间轴逐帧复盘。',
+        text: '【三屏联动 · 📡 04-03 实测 GPS 复盘】已载入 gps_179.sqlite 2023-04-03（周一早高峰 07:35–08:05）5 台真实车牌（渝BQ7513 等），三屏同步由 10s 真实 GPS 驱动，可拖动下方绿色时间轴逐帧复盘。',
         mneme: '100% 真实 10s GPS 轨迹驱动',
+        actions: [
+          { label: '⚡ 4倍速回放', prompt: '4倍速', tone: 'primary' },
+          { label: '📊 生成本班次复盘', prompt: '生成交接复盘简报', tone: 'success' },
+        ],
       });
     }
   };
+
+  // 暂停只冻结换幕倒计时，保留当前交互和仿真。
+  useEffect(() => {
+    if (!tourRunning) return;
+    if (remaining === 0) {
+      if (sceneIndex === route.length - 1) setTour('done');
+      else triggerPlaybook(route[sceneIndex + 1], true);
+      return;
+    }
+    const timer = window.setTimeout(() => setRemaining(n => n - 1), 1000);
+    return () => window.clearTimeout(timer);
+  }, [tourRunning, remaining, sceneIndex]);
+
+  useEffect(() => {
+    const pause = () => {
+      if (document.hidden) setTour(t => t === 'playing' ? 'paused' : t);
+    };
+    document.addEventListener('visibilitychange', pause);
+    return () => document.removeEventListener('visibilitychange', pause);
+  }, []);
 
   const weatherCn = (w: 'clear' | 'rain' | 'storm') => (w === 'storm' ? '暴雨' : w === 'rain' ? '中雨' : '晴');
 
@@ -421,6 +516,199 @@ export default function App() {
           text: '【站台疏导联动】收到 179-01 上报前方站台客流积压，已开启电子站牌“下一班空座预告”并派站务员维持秩序。',
         });
       }, 400);
+      return;
+    }
+
+    const cmds = parseChatCommands(text);
+    const executeCommands = (list: typeof cmds) => {
+      setThinkingText(`✦ Elena 正在拆解 ${list.length} 项意图并协同 @安全员 · @调度 执行…`);
+      pulseBrain('thought', 'Elena · 协同推理中');
+      setTimeout(() => {
+        const results: string[] = [];
+        const genActions: import('./types/zhanghai').MessageQuickAction[] = [];
+        let genWidget: import('./types/zhanghai').MessageWidget | undefined;
+        let naturalLead: string | null = null;
+        list.forEach((cmd) => {
+          if (cmd.type === 'switch_direction') {
+            twinRef.current?.setDirection(cmd.dir);
+            results.push(cmd.dir === 'down' ? '切至 179 路下行（20段实测）' : '切回 179 路上行（18段实测）');
+          } else if (cmd.type === 'switch_view') {
+            twinRef.current?.setViewMode(cmd.mode);
+            results.push(
+              cmd.mode === 'driver' ? '切换至🚌司机车载屏' : cmd.mode === 'stop' ? '切换至🚏乘客电子站牌' : cmd.mode === 'timespace' ? '切换至📈实时时空轨迹图' : '切回 FSD 3D 调度视角',
+            );
+          } else if (cmd.type === 'toggle_gps') {
+            twinRef.current?.setGpsReplay(cmd.on);
+            results.push(cmd.on ? '开启 2023-04-03 早高峰 10s 实测 GPS 回放' : '退出 GPS 回放恢复物理仿真');
+          } else if (cmd.type === 'switch_tab') {
+            setRightTab(cmd.tab === 'twin' ? 'chat' : cmd.tab);
+            results.push(cmd.tab === 'themis' ? '打开⚖ Themis 执衡面板' : '打开◆ Mneme 迭代面板');
+          } else if (cmd.type === 'playback') {
+            if (cmd.paused !== undefined) {
+              twinRef.current?.setPaused(cmd.paused);
+              results.push(cmd.paused ? '暂停回放' : '继续回放');
+            }
+            if (cmd.speed !== undefined) {
+              twinRef.current?.setSimSpeed(cmd.speed);
+              results.push(`倍速调为 ${cmd.speed}x`);
+            }
+          } else if (cmd.type === 'set_weather') {
+            twinRef.current?.setWeather(cmd.weather);
+            results.push(`天气切至【${weatherCn(cmd.weather)}】`);
+          } else if (cmd.type === 'fix_pace') {
+            const fixed = twinRef.current?.fixAllWarnDrivers() ?? [];
+            results.push(fixed.length ? `已纠偏 ${fixed.join('、')}` : '全线司机均在建议车速内');
+          } else if (cmd.type === 'adopt_all') {
+            const cnt = twinRef.current?.adoptAllPending() ?? 0;
+            results.push(cnt > 0 ? `已一键采纳并闭环 ${cnt} 项待审批建议` : '当前无待审批建议');
+          } else if (cmd.type === 'set_autonomy') {
+            twinRef.current?.setAutonomyLevel(cmd.level);
+            results.push(`AI 自治托管等级切至 ${cmd.level}`);
+          } else if (cmd.type === 'open_fleet') {
+            setFleetOpen(true);
+            results.push('打开分公司全网线路态势总览');
+          } else if (cmd.type === 'open_report') {
+            setReportOpen(true);
+            results.push('生成本班次交接复盘简报');
+          } else if (cmd.type === 'diagnose') {
+            if (cmd.target) twinRef.current?.focusBusByQuery(cmd.target);
+            const liveSnap = twinRef.current?.getSnapshot();
+            const fs = liveSnap?.focusSummary;
+            if (fs) {
+              const reasons: string[] = [];
+              reasons.push(`站段主因：${fs.segmentLabel} 受「${fs.dominantFactor}」主导`);
+              if (fs.waterCm > 0.5) reasons.push(`路面水情：积水 ${fs.waterCm}cm 触发涉水限速 -${fs.waterPenaltyPct}%`);
+              if (fs.socPct <= 28) {
+                reasons.push(`纯电能耗：余电仅 ${fs.socPct}%，建议联动机务派备车 B-02 顶班`);
+                genActions.push({ label: '🔋 立即派备车 B-02 顶班', prompt: '立即派备车 B-02 顶班换车', tone: 'warn' });
+              } else if (fs.speedKmh < fs.recMin || fs.speedKmh > fs.recMax) {
+                reasons.push(`驾驶执行：当前 ${fs.speedKmh} km/h 偏离建议区间 ${fs.recMin}–${fs.recMax} km/h`);
+                genActions.push({ label: '🎙 一键纠偏全线车速', prompt: '处理偏离车速的师傅', tone: 'primary' });
+              } else {
+                reasons.push(`驾驶执行：当前 ${fs.speedKmh} km/h 在建议区间内，遵循度 ${fs.complyScore}%`);
+              }
+              const sigPct = 66;
+              const waterPct = fs.waterCm > 0.5 ? Math.min(88, Math.round(fs.waterPenaltyPct * 1.5)) : 8;
+              const pacePct = fs.socPct <= 28 ? 82 : fs.speedKmh < fs.recMin || fs.speedKmh > fs.recMax ? 72 : 12;
+              genWidget = {
+                kind: 'attribution',
+                vehicleId: fs.vehicleId,
+                driverName: fs.driverName,
+                segmentLabel: fs.segmentLabel,
+                lever: fs.controlLever,
+                bars: [
+                  { label: `🚦 站段与信号（${fs.dominantFactor}）`, pct: sigPct, color: '#38bdf8' },
+                  { label: `🌊 路面水情（${fs.waterCm > 0.5 ? `${fs.waterCm}cm 积水` : '晴天畅通'}）`, pct: waterPct, color: waterPct >= 45 ? '#f59e0b' : '#22c55e' },
+                  { label: `🎯 驾驶与能耗（遵循${fs.complyScore}% · 电量${fs.socPct}%）`, pct: pacePct, color: pacePct >= 60 ? '#ef4444' : '#a78bfa' },
+                ],
+              };
+              naturalLead = `已完成 ${fs.vehicleId}（${fs.driverName}）实时物理归因：${reasons.join('；')}。`;
+              genActions.push({ label: '📈 切到时空图看车距', prompt: '切到时空图看看', tone: 'primary' });
+              results.push(`${fs.vehicleId}（${fs.driverName}）因果归因 → ${reasons.join('；')}。推荐杠杆：${fs.controlLever}`);
+            } else {
+              results.push(`当前全线均速 ${liveSnap?.avgSpeedKmh ?? 22} km/h，最大候车积压在「${liveSnap?.topStop.name ?? '轨道长生桥'}」`);
+            }
+          } else if (cmd.type === 'what_if') {
+            const cf = twinRef.current?.runWhatIf(cmd.horizonMin, cmd.weather);
+            if (cf) {
+              const wName = cmd.weather ? weatherCn(cmd.weather) : weatherCn(snap?.weather ?? 'clear');
+              const otDelta = Math.round(cf.aiOnTimePct - cf.rawOnTimePct);
+              const balDelta = Math.round(cf.aiBalance - cf.rawBalance);
+              const waitDelta = Math.round(cf.rawMaxWait - cf.aiMaxWait);
+              genWidget = {
+                kind: 'whatif',
+                title: `双世界反事实沙盘 · 未来 ${cf.horizonMin} 分钟（${wName}）`,
+                subtitle: '实时物理引擎实跑',
+                leftLabel: 'Elena AI 护航',
+                rightLabel: '无 AI 自由行驶',
+                rows: [
+                  {
+                    label: '重点站准点率',
+                    leftVal: `${cf.aiOnTimePct}%`,
+                    rightVal: `${cf.rawOnTimePct}%`,
+                    leftPct: cf.aiOnTimePct,
+                    rightPct: cf.rawOnTimePct,
+                    delta: otDelta >= 0 ? `+${otDelta}%` : `${otDelta}%`,
+                    better: 'left',
+                  },
+                  {
+                    label: '全线车距均衡度',
+                    leftVal: `${cf.aiBalance}分`,
+                    rightVal: `${cf.rawBalance}分`,
+                    leftPct: cf.aiBalance,
+                    rightPct: cf.rawBalance,
+                    delta: balDelta >= 0 ? `+${balDelta}分` : `${balDelta}分`,
+                    better: 'left',
+                  },
+                  {
+                    label: '最大站台积压',
+                    leftVal: `${cf.aiMaxWait}人`,
+                    rightVal: `${cf.rawMaxWait}人`,
+                    leftPct: Math.min(100, cf.aiMaxWait * 2.5),
+                    rightPct: Math.min(100, cf.rawMaxWait * 2.5),
+                    delta: waitDelta > 0 ? `少积压 ${waitDelta}人` : '持平',
+                    better: 'left',
+                  },
+                ],
+              };
+              naturalLead = `已基于当前车队物理状态，在【${wName}】工况下并行快进推演未来 ${cf.horizonMin} 分钟双世界对比：开启 Elena 护航可稳住准点率 ${cf.aiOnTimePct}%（较无 AI ${otDelta >= 0 ? `提升 +${otDelta}%` : `${otDelta}%`}），车距均衡度提升至 ${cf.aiBalance} 分。`;
+              if (cmd.weather === 'storm') {
+                genActions.push({ label: '🌊 切至暴雨 + L4 全托管', prompt: '切到 L4 全自动托管并开启暴雨', tone: 'warn' });
+              } else {
+                genActions.push({ label: '⚡ 切至 L4 全自动托管', prompt: '切到 L4 全自动托管', tone: 'primary' });
+              }
+              genActions.push({ label: '📈 切到时空图验证轨迹', prompt: '切到时空图看看', tone: 'success' });
+              results.push(naturalLead);
+            }
+          } else if (cmd.type === 'swap_backup') {
+            const swapped = twinRef.current?.dispatchBackupSwap();
+            if (swapped) {
+              pushAudit({ source: 'Elena', action: `备车 B-02 顶班接驳 ${swapped}（SOC 补至 95%）`, verdict: 'pass' }, 'p_auto');
+              naturalLead = `已联动机务派出备车 B-02 顶班接替 ${swapped}，车辆电量已即时恢复至 95%，低电量告警解除 ✓`;
+              results.push(naturalLead);
+              genActions.push({ label: '📊 生成本班次交接复盘', prompt: '生成交接复盘简报', tone: 'success' });
+            } else {
+              results.push('当前全线车辆电量充足，暂无需备车顶班');
+            }
+          } else if (cmd.type === 'focus_bus') {
+            const hit = twinRef.current?.focusBusByQuery(cmd.query);
+            results.push(hit ? `聚焦车辆 ${hit}` : `未找到车辆「${cmd.query}」`);
+          } else if (cmd.type === 'rollback_mneme') {
+            handleRollbackMneme();
+            results.push('执行 Mneme 一键回滚至 v2.0');
+          }
+        });
+        setThinkingText(null);
+        if (genActions.length === 0) {
+          genActions.push(
+            { label: '✦ 一键采纳待审批', prompt: '一键采纳全部建议', tone: 'primary' },
+            { label: '📊 生成交接复盘', prompt: '生成交接复盘简报', tone: 'success' },
+          );
+        }
+        const replyText =
+          results.length === 1 && naturalLead
+            ? naturalLead
+            : results.length === 1
+              ? `✦ ${results[0]}`
+              : `✦ 已为您协同完成 ${results.length} 项编排：\n${results.map((r, i) => `${i + 1}. ${r}`).join('\n')}`;
+        pushMsg({
+          roomId: room,
+          fromId: 'elena',
+          fromName: 'Elena 总调度',
+          fromAv: 'E',
+          fromCol: '#a78bfa',
+          isBot: true,
+          text: replyText,
+          themis: '经 Themis 安全与运营底线策略校验放行 ✓',
+          actions: genActions,
+          widget: genWidget,
+        });
+      }, 420);
+    };
+
+    // 1.5 复合多意图、因果归因追问、What-If 沙盘推演或备车顶班优先由 Elena 编排器统一拆解执行
+    if (cmds.length >= 2 || cmds.some((c) => c.type === 'diagnose' || c.type === 'swap_backup' || c.type === 'what_if')) {
+      executeCommands(cmds);
       return;
     }
 
@@ -567,60 +855,9 @@ export default function App() {
       return;
     }
 
-    // 5.5 自然语言口语指令路由（切换上下行 / 三视角 / 实测GPS回放 / 倍速 / 聚焦车辆 / 回滚）
-    const cmd = parseChatCommand(text);
-    if (cmd) {
-      let reply = '';
-      if (cmd.type === 'switch_direction') {
-        twinRef.current?.setDirection(cmd.dir);
-        reply = cmd.dir === 'down'
-          ? '已将主屏站段孪生切至【179 路下行（明月沱→江南枢纽 · 20 段实测）】，并已显示明月沱始发纪律核验开关。'
-          : '已切回【179 路上行（江南枢纽→明月沱 · 18 段实测）】。';
-      } else if (cmd.type === 'switch_view') {
-        twinRef.current?.setViewMode(cmd.mode);
-        reply = cmd.mode === 'driver'
-          ? '已切至【🚌 司机车载屏】视角，可实时查看当前聚焦车的建议车速绿带、语音引导与绿波提示。'
-          : cmd.mode === 'stop'
-            ? '已切至【🚏 乘客电子站牌】视角，可切换 4 个重点站查看未来 3 班车 ETA、满载余座与透明告知。'
-            : '已切回【FSD 3D 调度视角】。';
-      } else if (cmd.type === 'toggle_gps') {
-        twinRef.current?.setGpsReplay(cmd.on);
-        reply = cmd.on
-          ? '已切入【📡 2023-04-03 早高峰 10s 实测 GPS 回放】，5 台真实车牌在途车已按历史轨迹运行，可拖动主屏绿色时间轴定位任意时刻。'
-          : '已退出实测 GPS 回放，恢复物理推演仿真模式。';
-      } else if (cmd.type === 'switch_tab') {
-        setRightTab(cmd.tab === 'twin' ? 'chat' : cmd.tab);
-        reply = cmd.tab === 'themis'
-          ? '已为您打开右侧【⚖ Themis 执衡】面板，可与主屏数字孪生同屏对照策略护栏与一键回滚。'
-          : '已为您打开右侧【◆ Mneme 迭代】面板，可与主屏数字孪生同屏对照采样反哺与 v2.1 发布。';
-      } else if (cmd.type === 'playback') {
-        if (cmd.paused !== undefined) twinRef.current?.setPaused(cmd.paused);
-        if (cmd.speed !== undefined) twinRef.current?.setSimSpeed(cmd.speed);
-        reply = cmd.paused !== undefined
-          ? cmd.paused ? '已暂停主屏站段数字孪生回放。' : '已继续主屏站段数字孪生回放。'
-          : `已将回放倍速切换为 ${cmd.speed}x。`;
-      } else if (cmd.type === 'set_weather') {
-        twinRef.current?.setWeather(cmd.weather);
-        reply = cmd.weather === 'clear' ? '已将主屏孪生切回【晴天】常态。' : '已将主屏孪生切换为【中雨】湿滑模式。';
-      } else if (cmd.type === 'focus_bus') {
-        const hit = twinRef.current?.focusBusByQuery(cmd.query);
-        reply = hit ? `已将主屏 FSD 视角聚焦到 ${hit}。` : `未在当前 5 台在途车中找到「${cmd.query}」。`;
-      } else if (cmd.type === 'rollback_mneme') {
-        handleRollbackMneme();
-        return;
-      }
-      setTimeout(() => {
-        pushMsg({
-          roomId: room,
-          fromId: 'elena',
-          fromName: 'Elena 总调度',
-          fromAv: 'E',
-          fromCol: '#a78bfa',
-          isBot: true,
-          text: reply,
-          themis: '自然语言指令路由已直连孪生控制接口 ✓',
-        });
-      }, 260);
+    // 5.5 单意图自然语言指令路由
+    if (cmds.length > 0) {
+      executeCommands(cmds);
       return;
     }
 
@@ -711,6 +948,7 @@ export default function App() {
         if (p.id !== id || p.level === 'hard') return p;
         const next = !p.enabled;
         pushAudit({ source: 'Themis', action: `${next ? '启用' : '暂挂'}运营护栏「${p.name}」`, verdict: next ? 'pass' : 'blocked' });
+        pulseBrain('brake', `Themis · ${p.name}`);
         return { ...p, enabled: next };
       }),
     );
@@ -719,6 +957,7 @@ export default function App() {
   const handlePublishMneme = (txt: string, overrides?: Record<string, number>) => {
     setMnemeVersion('v2.1');
     if (overrides) setLiveP50Overrides(overrides);
+    pulseBrain('memory', 'Mneme · 记忆库升级至 v2.1');
     pushAudit({ source: 'Mneme', action: '审核并发布 179 路站段库 v2.1（实时观测采样反哺 + 明日发车计划与重点站承诺更新）', verdict: 'pass', rollbackKey: 'mneme_v21' }, 'p_mneme');
     pushMsg({
       roomId: 'g_179',
@@ -736,6 +975,7 @@ export default function App() {
   const handleRollbackMneme = (auditEntryId?: string) => {
     setMnemeVersion('v2.0');
     setLiveP50Overrides({});
+    pulseBrain('memory', 'Mneme · 安全回滚至 v2.0');
     setAudits((prev) =>
       prev.map((a) => (a.rollbackKey === 'mneme_v21' || a.id === auditEntryId ? { ...a, rolledBack: true } : a)),
     );
@@ -805,6 +1045,52 @@ export default function App() {
     window.addEventListener('pointerup', onUp);
   };
 
+  const triggerCrisisCouncil = () => {
+    setCrisisMode(true);
+    setCrisisDecision(null);
+    twinRef.current?.setGpsReplay(false);
+    twinRef.current?.setWeather('storm');
+    twinRef.current?.setViewMode('tri');
+    twinRef.current?.injectScenario('pax_surge');
+    const cf = twinRef.current?.runWhatIf(20, 'storm') ?? null;
+    setCrisisCf(cf);
+    setRightTab('chat');
+  };
+
+  const handleCrisisDecide = (choice: CrisisPlanChoice) => {
+    setCrisisDecision(choice);
+    const swapped = choice !== 'plan_a' ? twinRef.current?.dispatchBackupSwap() : null;
+    twinRef.current?.fixAllWarnDrivers();
+    twinRef.current?.adoptAllPending();
+    if (choice === 'plan_b') {
+      twinRef.current?.setAutonomyLevel('L4');
+    } else {
+      twinRef.current?.setAutonomyLevel('L3');
+    }
+    const label =
+      choice === 'plan_c'
+        ? '三方共识方案 C（半程 B-02 快接驳 · ¥138 · 帕累托最优）'
+        : choice === 'plan_a'
+          ? '偏向成本方案 A（区间抽调 · ¥95）'
+          : '偏向服务方案 B（极速疏运 · ¥240 · L4 全托管）';
+    pulseBrain('memory', `Mneme · 多智能体博弈裁决复盘 (${choice.toUpperCase()})`);
+    pushAudit({ source: '管理者', action: `多智能体博弈室裁决执行 ${label}${swapped ? ` + B-02 顶班 ${swapped}` : ''}`, verdict: 'pass' }, 'p_storm');
+    pushMsg({
+      roomId: 'g_179',
+      fromId: 'elena',
+      fromName: 'Elena 总调度',
+      fromAv: 'E',
+      fromCol: '#a78bfa',
+      isBot: true,
+      text: `【多智能体博弈裁决已落地 · ${label}】安全 / 成本 / 服务三方博弈已收口并进入物理执行${swapped ? `（备车 B-02 已顶班 ${swapped}，电量回满 95%）` : ''}，全线处于 Themis 涉水红线受控态 ✓`,
+      themis: '多智能体博弈轨迹与管理者最终裁决已全量留痕 ✓',
+      actions: [
+        { label: '📈 切到时空图看疏运效果', prompt: '切到时空图看看', tone: 'primary' },
+        { label: '📊 生成本班次复盘', prompt: '生成交接复盘简报', tone: 'success' },
+      ],
+    });
+  };
+
   const curRoom = ROOMS.find((r) => r.id === activeRoom) ?? ROOMS[1];
   const curMsgs = msgs.filter((m) => m.roomId === activeRoom);
 
@@ -813,29 +1099,42 @@ export default function App() {
       <header className="ai-header" style={{ minHeight: 50, flexShrink: 0, display: 'flex', alignItems: 'center', gap: 10, padding: '6px 14px', borderBottom: '1px solid var(--border)', flexWrap: 'wrap' }}>
         <button
           onClick={() => setSidebarOpen((s) => !s)}
-          title={sidebarOpen ? '收起左侧通讯录' : '展开左侧通讯录'}
-          style={{ background: 'var(--bg)', border: '1px solid var(--border)', borderRadius: 7, width: 28, height: 28, display: 'grid', placeItems: 'center', fontSize: 13 }}
+          title={sidebarOpen ? '收起频道与剧本栏（专注视野）' : '展开角色频道与演练剧本'}
+          style={{
+            background: sidebarOpen ? 'var(--accent)' : 'var(--bg)',
+            border: `1px solid ${sidebarOpen ? 'var(--primary)' : 'var(--border)'}`,
+            color: sidebarOpen ? 'var(--primary)' : 'var(--fg)',
+            borderRadius: 7,
+            height: 28,
+            padding: '0 9px',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 5,
+            fontSize: 11.5,
+            fontWeight: 600,
+          }}
         >
-          ☰
-        </button>
-        <div className="ai-orb" style={{ width: 30, height: 30, borderRadius: 8, display: 'grid', placeItems: 'center', fontWeight: 700, color: '#04101c' }}>章</div>
-        <div>
-          <div style={{ fontWeight: 600 }}>
-            章亥 AI · 一体化运营协同台{' '}
-            <span style={{ fontSize: 10, padding: '1px 6px', borderRadius: 99, background: 'rgba(56,189,248,0.16)', color: 'var(--primary)', marginLeft: 6 }}>
-              V1 React · 179实测回放
+          <span>☰</span>
+          
+          {!sidebarOpen && Object.values(unread).reduce((a, b) => a + b, 0) > 0 && (
+            <span className="num" style={{ fontSize: 9.5, padding: '0 5px', borderRadius: 99, background: 'var(--error)', color: '#fff' }}>
+              {Object.values(unread).reduce((a, b) => a + b, 0)}
             </span>
-          </div>
+          )}
+        </button>
+        <div className="ai-orb" style={{ width: 30, height: 30, borderRadius: 8, display: 'grid', placeItems: 'center', fontWeight: 700, color: '#04101c' }}><svg viewBox="0 0 36 36" fill="none" stroke="currentColor" strokeWidth="3"><path d="M5 10H29L7 26H31M5 18H31"/><circle cx="6" cy="10" r="2"/><circle cx="30" cy="26" r="2"/></svg></div>
+        <div>
+          <div style={{ fontWeight: 600 }}>章亥　/　179 路运营协同台</div>
           <div style={{ fontSize: 11, color: 'var(--muted)' }}>
-            Elena 推理 · Themis 执衡 · Mneme 演进（站段/灯时/客流=179实测标定 · 水情/群聊=沙盒推演）
+            {activePlaybook === 'gps' ? '历史回放' : '运营仿真'}　·　江南枢纽 ⇄ 明月沱
           </div>
         </div>
 
-        {/* 顶栏全线实时运营 KPI 胶囊 */}
-        <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 8 }}>
+        {/* 全线指标 */}
+        <div className="stats" style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 8 }}>
           {[
             {
-              label: kpi.onTimeSamples > 0 ? `重点站实统(n=${kpi.onTimeSamples})` : '重点站承诺(仿真)',
+              label: kpi.onTimeSamples > 0 ? `重点站正点 (n=${kpi.onTimeSamples})` : '正点率估算',
               val: `${kpi.onTimeRate.toFixed(1)}%`,
               col: kpi.onTimeRate >= 90 ? 'var(--success)' : kpi.onTimeRate >= 75 ? 'var(--warning)' : 'var(--error)',
             },
@@ -845,7 +1144,7 @@ export default function App() {
               col: kpi.balanceScore >= 75 ? 'var(--success)' : kpi.balanceScore >= 55 ? 'var(--warning)' : 'var(--error)',
             },
             {
-              label: '控速遵循',
+              label: '指令遵循',
               val: `${kpi.complyRate}%`,
               col: kpi.complyRate >= 80 ? 'var(--primary)' : 'var(--warning)',
             },
@@ -880,6 +1179,35 @@ export default function App() {
             </div>
           ))}
           <button
+            onClick={() => setCmdOpen(true)}
+            title="打开全局 AI 复合指令栏（快捷键 ⌘K）"
+            style={{
+              padding: '4px 10px',
+              borderRadius: 8,
+              background: 'linear-gradient(90deg, rgba(56,189,248,0.22), rgba(167,139,250,0.24))',
+              border: '1px solid rgba(167,139,250,0.55)',
+              color: '#f8fafc',
+              fontSize: 11,
+              fontWeight: 700,
+            }}
+          >
+            ✦ 指挥 Elena <span style={{ opacity: 0.65, marginLeft: 3, fontSize: 10 }}>⌘K</span>
+          </button>
+          <button
+            onClick={() => setFleetOpen(true)}
+            style={{
+              padding: '4px 10px',
+              borderRadius: 8,
+              background: 'rgba(56,189,248,0.14)',
+              border: '1px solid rgba(56,189,248,0.4)',
+              color: 'var(--primary)',
+              fontSize: 11,
+              fontWeight: 600,
+            }}
+          >
+            全网总览
+          </button>
+          <button
             onClick={() => setReportOpen(true)}
             style={{
               padding: '4px 10px',
@@ -891,7 +1219,7 @@ export default function App() {
               fontWeight: 600,
             }}
           >
-            📊 交接复盘
+            交接复盘
           </button>
         </div>
       </header>
@@ -1014,11 +1342,62 @@ export default function App() {
         <main style={{ flex: 1, minWidth: 520, display: 'flex', flexDirection: 'column', minHeight: 0 }}>
           <SegmentTwinCanvas
             ref={twinRef}
+            dock={rightTab === 'ai' ? dock : null}
             mnemeVersion={mnemeVersion}
             liveP50Overrides={liveP50Overrides}
+            crisisMode={crisisMode}
             onMetrics={setKpi}
             onObservations={setLiveObservations}
             onRemindDriver={handleRemind}
+            onAskElena={(q) => {
+              setRightTab('chat');
+              handleSend('mgr', q);
+            }}
+            onTriggerCrisis={triggerCrisisCouncil}
+            onOpenPanel={(tab) => {
+              setCrisisMode(false);
+              setRightTab(tab);
+            }}
+            externalPulse={brainPulse}
+            activePlaybook={activePlaybook}
+            tourRunning={tourRunning}
+            voiceOn={voiceOn}
+            narratorLine={narratorLine}
+            onSelectPlaybook={(pid) => triggerPlaybook(pid)}
+            onToggleVoice={() => {
+              setVoiceOn((v) => {
+                if (v && typeof window !== 'undefined' && 'speechSynthesis' in window) {
+                  window.speechSynthesis.cancel();
+                }
+                return !v;
+              });
+            }}
+            onDismissNarrator={() => setNarratorLine(null)}
+            onApplyReflection={(segId, newP50, summary) => {
+              setLiveP50Overrides((prev) => ({ ...prev, [segId]: newP50 }));
+              setMnemeVersion('v2.1');
+              pulseBrain('memory', `Mneme · 反思修正 ${segId} (${newP50}s)`);
+              pushAudit({ source: 'Elena', action: summary, verdict: 'pass' }, 'p_mneme');
+              pushMsg({
+                roomId: 'g_179',
+                fromId: 'elena',
+                fromName: 'Elena 总调度',
+                fromAv: 'E',
+                fromCol: '#a78bfa',
+                isBot: true,
+                text: summary,
+                mneme: `站段 ${segId} 实测基准已实时修正为 ${newP50}s 并写入 Mneme v2.1`,
+                themis: 'AI 自我反思与模型参数热修正已通过 Themis 审核留痕 ✓',
+              });
+            }}
+            tourLabel={tourRunning ? '暂停 ' + remaining + 's' : tour === 'paused' ? '继续演示' : tour === 'done' ? '重新演示' : '一键演示'}
+            onToggleTour={() => {
+              if (tourRunning) setTour('paused');
+              else {
+                if (tour !== 'paused') triggerPlaybook('normal', true);
+                setTour('playing');
+              }
+            }}
             onAiDecision={(text, themis) => {
               pushAudit({ source: 'Elena', action: text.replace(/^✦\s*/, ''), verdict: 'pass' }, 'p_auto');
               pushMsg({
@@ -1039,29 +1418,39 @@ export default function App() {
         <div className="splitter-v" onPointerDown={startDrag('R')} title="拖拽调整宽度" />
 
         {/* 右（协同副驾驶）：虚拟群协同 / Themis 执衡 / Mneme 演进，与中间孪生始终同屏对照 */}
-        <aside style={{ width: rightW, flexShrink: 0, background: 'var(--card)', display: 'flex', flexDirection: 'column', minHeight: 0 }}>
+        <aside className="rail" style={{ width: rightW, flexShrink: 0, background: 'var(--card)', display: 'flex', flexDirection: 'column', minHeight: 0 }}>
           <div style={{ height: 44, flexShrink: 0, padding: '0 8px', borderBottom: '1px solid var(--border)', display: 'flex', alignItems: 'center', gap: 4 }}>
-            <button onClick={() => setRightTab('chat')} style={{ padding: '4px 9px', borderRadius: 7, border: 'none', fontSize: 12, background: rightTab === 'chat' ? 'var(--accent)' : 'transparent', fontWeight: rightTab === 'chat' ? 600 : 400 }}>
-              💬 协同群
-            </button>
-            <button onClick={() => setRightTab('themis')} style={{ padding: '4px 9px', borderRadius: 7, border: 'none', fontSize: 12, background: rightTab === 'themis' ? 'var(--accent)' : 'transparent', fontWeight: rightTab === 'themis' ? 600 : 400 }}>
-              ⚖ Themis
-            </button>
-            <button onClick={() => setRightTab('mneme')} style={{ padding: '4px 9px', borderRadius: 7, border: 'none', fontSize: 12, background: rightTab === 'mneme' ? 'var(--accent)' : 'transparent', fontWeight: rightTab === 'mneme' ? 600 : 400 }}>
-              ◆ Mneme
-            </button>
-            <span className="num" style={{ marginLeft: 'auto', fontSize: 10, padding: '2px 6px', borderRadius: 99, background: mnemeVersion === 'v2.1' ? 'rgba(167,139,250,0.22)' : 'rgba(56,189,248,0.14)', color: mnemeVersion === 'v2.1' ? '#ddd6fe' : 'var(--primary)' }}>
-              {mnemeVersion}
-            </span>
+            {(['ai','chat','themis','mneme'] as const).map((tab,i)=>
+              <button key={tab} aria-pressed={rightTab===tab} onClick={()=>setRightTab(tab)}>
+              {['AI 决策',crisisMode?'联合会商':'协同群','规则审计','记忆库'][i]}</button>)}
           </div>
           <div style={{ flex: 1, minHeight: 0 }}>
-            {rightTab === 'chat' && (
+            <div ref={setDock} style={{height:'100%',display:rightTab==='ai'?'block':'none'}}/>
+            {rightTab === 'chat' && crisisMode && (
+              <CrisisWarRoom
+                cfData={crisisCf}
+                weather={kpi.weather}
+                decidedPlan={crisisDecision}
+                onDecide={handleCrisisDecide}
+                onExitCrisis={() => setCrisisMode(false)}
+              />
+            )}
+            {rightTab === 'chat' && !crisisMode && (
               <VirtualGroupChat
                 roomName={curRoom.name}
                 roomSub={curRoom.sub}
                 allowDriverPersona={Boolean(curRoom.allowDriver)}
-                quickChips={curRoom.chips}
+                quickChips={
+                  curRoom.id === 'g_179' || curRoom.id === 'elena'
+                    ? kpi.weather === 'storm'
+                      ? ['切到 L4 全自动托管并看电子站牌', '推演未来 20 分钟有 AI 和没 AI 差多少', '一键采纳全部建议']
+                      : kpi.complyRate < 100
+                        ? ['处理偏离车速的师傅，然后切到时空图看看', '如果现在突然下暴雨，未来 20 分钟会怎样？', '为什么 179-09 电量低？做因果归因']
+                        : ['如果现在突然下暴雨，未来 20 分钟会怎样？', '为什么 179-09 电量低？做因果归因', '一键采纳全部建议并生成交接复盘']
+                    : curRoom.chips
+                }
                 messages={curMsgs}
+                thinkingText={thinkingText}
                 onSend={handleSend}
                 onApproval={handleApproval}
               />
@@ -1094,6 +1483,25 @@ export default function App() {
           audits={audits}
           liveObservations={liveObservations}
           onClose={() => setReportOpen(false)}
+        />
+      )}
+      {fleetOpen && (
+        <FleetOverviewModal
+          kpi={kpi}
+          onClose={() => setFleetOpen(false)}
+          onDrill179={(mode) => {
+            setFleetOpen(false);
+            if (mode) twinRef.current?.setViewMode(mode);
+          }}
+        />
+      )}
+      {cmdOpen && (
+        <CommandPaletteModal
+          onClose={() => setCmdOpen(false)}
+          onExecute={(prompt) => {
+            setRightTab('chat');
+            handleSend('mgr', prompt);
+          }}
         />
       )}
     </div>

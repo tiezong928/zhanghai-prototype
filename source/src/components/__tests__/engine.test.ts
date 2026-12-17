@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { getRoute179Data } from '../../data/route179.ts';
+import { detectProactiveTasks, generateSelfReflections, runMultiAgentNegotiation } from '../agenticEngine.ts';
 import { computeGlosa, computeHeadways, headwayBalanceScore, predictNextKeyStop } from '../aiEngine.ts';
-import { parseChatCommand } from '../chatRouter.ts';
+import { parseChatCommand, parseChatCommands } from '../chatRouter.ts';
 import { createInitialBuses, runCounterfactualComparison, stepRealGpsReplay, stepTwinSim, type SegObservation } from '../twinSimEngine.ts';
 import { REAL_GPS_REPLAY_META, REAL_GPS_TRACKS } from '../../data/realGpsReplay.ts';
 import { lightState, type TwinSimState } from '../twinRenderer.ts';
@@ -124,4 +125,67 @@ test('parseChatCommand parses natural Chinese operational commands accurately', 
   assert.deepEqual(parseChatCommand('聚焦陈志强'), { type: 'focus_bus', query: '陈志强' });
   assert.deepEqual(parseChatCommand('4倍速'), { type: 'playback', speed: 4 });
   assert.deepEqual(parseChatCommand('回滚v2.0'), { type: 'rollback_mneme' });
+});
+
+test('parseChatCommands extracts multiple compound intents from a single sentence', () => {
+  const c1 = parseChatCommands('处理偏离车速的师傅，然后切到时空图看看');
+  assert.deepEqual(c1, [
+    { type: 'fix_pace' },
+    { type: 'switch_view', mode: 'timespace' },
+  ]);
+
+  const c2 = parseChatCommands('切到 L4 全自动托管并开启暴雨');
+  assert.deepEqual(c2, [
+    { type: 'set_autonomy', level: 'L4' },
+    { type: 'set_weather', weather: 'storm' },
+  ]);
+
+  const c3 = parseChatCommands('一键采纳全部建议并生成交接复盘');
+  assert.deepEqual(c3, [
+    { type: 'adopt_all' },
+    { type: 'open_report' },
+  ]);
+
+  const c4 = parseChatCommands('为什么 179-09 电量这么低？请做因果归因');
+  assert.deepEqual(c4, [{ type: 'diagnose', target: '179-09' }]);
+
+  const c5 = parseChatCommands('立即派备车 B-02 顶班换车');
+  assert.deepEqual(c5, [{ type: 'swap_backup' }]);
+
+  const c6 = parseChatCommands('如果现在突然下暴雨，未来 20 分钟会怎样？');
+  assert.deepEqual(c6, [{ type: 'what_if', horizonMin: 20, weather: 'storm' }]);
+});
+
+test('S1/S2/S3 agenticEngine generates proactive tasks, Pareto negotiation, and self-reflections', () => {
+  const st = makeSimState({ weather: 'storm' });
+  st.buses[4].socPct = 26;
+  const tasks = detectProactiveTasks(st.buses, st.stops, computeHeadways(st.buses, 'up'), 'storm', 'up');
+  assert.ok(tasks.some((t) => t.category === 'soc' && t.actionType === 'swap_backup'));
+
+  const neg = runMultiAgentNegotiation(null, 'storm', 32, 26);
+  assert.equal(neg.rounds.length, 3);
+  assert.equal(neg.recommendedId, 'plan_c');
+  const consensus = neg.proposals.find((p) => p.agentId === 'consensus');
+  const maxOther = Math.max(...neg.proposals.filter((p) => p.agentId !== 'consensus').map((p) => p.scores.total));
+  assert.ok(consensus && consensus.scores.total > maxOther);
+
+  const refs = generateSelfReflections(
+    [{ simSec: 28000, vehicleId: '179-03', stopName: '双谷社区', devSec: 215, windowSec: 180, onTime: false }],
+    [],
+    'storm',
+    'up',
+  );
+  assert.ok(refs.length >= 1 && refs[0].isLiveSample === true && refs[0].newP50 > refs[0].oldP50);
+});
+
+test('mixed-fleet autonomous bus 179-A1 enters out_of_odd in storm and slows for remote takeover', () => {
+  const st = makeSimState({ weather: 'storm' });
+  const autoBus = st.buses.find((b) => b.isAutonomous);
+  assert.ok(autoBus && autoBus.vehicleId === '179-A1');
+  const arrivals: import('../../types/zhanghai.ts').KeyArrivalRecord[] = [];
+  for (let i = 0; i < 40; i++) {
+    stepTwinSim(st, 0.2, 1, 'v2.0', arrivals, true);
+  }
+  assert.equal(autoBus.oddStatus, 'out_of_odd');
+  assert.ok(autoBus.speedKmh <= 8, `Expected 179-A1 to slow for safe pull-over, got ${autoBus.speedKmh}`);
 });
