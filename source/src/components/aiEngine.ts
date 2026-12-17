@@ -244,7 +244,7 @@ export function generateDecisions(v: AiSimView, clock: string, cooldown: Map<str
       const key = `inc-${inc.id}`;
       if (!ready(key, 9999)) return;
       const isAcc = inc.type === 'accident';
-      const leadIdx = v.buses.findIndex((b) => Math.floor(b.pos) === inc.segIdx);
+      const leadIdx = v.buses.findIndex((b) => inc.reportedBy ? b.vehicleId === inc.reportedBy : Math.floor(b.pos) === inc.segIdx);
       const busIdx = leadIdx >= 0 ? leadIdx : 0;
       const reporter = inc.reportedBy ?? v.buses[busIdx]?.vehicleId ?? '179-01';
       out.push(
@@ -258,7 +258,7 @@ export function generateDecisions(v: AiSimView, clock: string, cooldown: Map<str
           confidence: isAcc ? 0.98 : 0.95,
           impact: isAcc ? '全线后车提前避让，减少二次积压' : '后车提前并线绕行，单车省 22s',
           chain: [
-            { stage: '感知', text: `前车 ${reporter} 视觉+毫米波识别${isAcc ? '事故瓶颈' : '双闪违停占道'}（置信度 ${isAcc ? '98%' : '96%'}）` },
+            { stage: '感知', text: `前车 ${reporter} 视觉+毫米波识别${isAcc ? '事故瓶颈' : '双闪违停占道'}（置信度 ${isAcc ? '98%' : '95%'}）` },
             { stage: '预测', text: `单车道通行能力下降 ${isAcc ? '62%' : '35%'}，将波及后续 2 班车到站时间` },
             { stage: '决策', text: '写入 Mneme 活体站段阻抗层，向后车推送借道引导并同步修正 ETA' },
             { stage: 'Themis', text: '借道时限速 ≤ 18 km/h ✓ · 群体广播合规 ✓' },

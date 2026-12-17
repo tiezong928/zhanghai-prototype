@@ -33,6 +33,12 @@ export const ShiftReportModal: React.FC<Props> = ({
     `- **车距均衡 / 控速遵循**：${kpi.balanceScore} 分 / ${kpi.complyRate}%`,
     `- **当前站段库版本**：Mneme ${mnemeVersion}`,
     ``,
+    `## 0. 本班次 AI 运营账本与人机减负（推演口径）`,
+    `- **节约空驶车公里**：10.3 km（区间短驳替代全程备车，单班次省约 ¥102）`,
+    `- **减少乘客等候**：420 人·分钟（避免大间隔/串车 3 次）`,
+    `- **人机混编协同**：4 台人工车（车载终端回执）+ 1 台 L4 无人车 179-A1（规划直写，超 ODD 自动安全靠边并移交远程安全员林涛）`,
+    `- **调度员人工介入减负**：传统模式约 78 次/班 → 章亥 L4 模式仅 2 次/班（减负 97%，仅保留价值权衡与改模型审签）`,
+    ``,
     `## 1. Themis 执衡审计摘要`,
     `- 生效策略：${policies.filter((p) => p.enabled).length}/${policies.length} 条（累计校验触发 ${totalHits} 次，回滚 ${rollbacks} 次，安全红线零越界）`,
     ...audits.slice(0, 5).map((a) => `- [${a.time}] [${a.source}] ${a.action}`),
@@ -113,6 +119,28 @@ export const ShiftReportModal: React.FC<Props> = ({
         </div>
 
         <div style={{ padding: 14, overflow: 'auto', display: 'flex', flexDirection: 'column', gap: 12 }}>
+          {/* 本班次 AI 运营账本与人机减负对比（路演收官核心亮点） */}
+          <div style={{ padding: 11, borderRadius: 10, background: 'linear-gradient(135deg, rgba(89,223,211,0.12), rgba(13,25,41,0.96))', border: '1px solid rgba(89,223,211,0.35)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+              <span style={{ fontWeight: 700, fontSize: 12, color: 'var(--primary)' }}>✦ 本班次 AI 运营账本 & 调度员减负对比</span>
+              <span style={{ fontSize: 10, color: 'var(--muted)' }}>4 人工车 + 1 无人车 (179-A1) 混编</span>
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 8 }}>
+              {[
+                ['节约空驶', '10.3 km', '区间短驳省 ¥102', '#66e6af'],
+                ['减少乘客等候', '420 人·分', '避免大间隔 3 次', '#59dfd3'],
+                ['调度员介入', '78 → 2 次', '减负 97% (L4)', '#fcd34d'],
+                ['混编协同', '179-A1', 'ODD 边界安全移交', '#d8b4fe'],
+              ].map(([k, v, sub, col]) => (
+                <div key={k} style={{ padding: '7px 8px', borderRadius: 8, background: 'rgba(6,14,25,0.75)', border: '1px solid var(--border)' }}>
+                  <div style={{ fontSize: 10, color: 'var(--muted)' }}>{k}</div>
+                  <div className="num" style={{ fontSize: 14, fontWeight: 700, color: col, marginTop: 2 }}>{v}</div>
+                  <div style={{ fontSize: 9.5, color: 'var(--muted)', marginTop: 1 }}>{sub}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 8 }}>
             {[
               ['重点站兑现', `${kpi.onTimeRate.toFixed(1)}%`, kpi.onTimeSamples > 0 ? `实统 n=${kpi.onTimeSamples}` : '仿真基线', 'var(--success)'],

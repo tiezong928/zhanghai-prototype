@@ -70,6 +70,10 @@ export interface TwinVehicleFrame {
   waterCm?: number;
   waterPenaltyPct?: number;
   socPct?: number; // 纯电剩余电量 % (场景推演)
+  isAutonomous?: boolean; // 是否为 L4 无人驾驶公交（混编调度）
+  oddStatus?: 'in_odd' | 'near_odd' | 'out_of_odd'; // 无人车运行设计域状态
+  oddReason?: string; // 超出 ODD 原因（如深积水 > 15cm）
+  remoteOperator?: string; // 远程安全员（1拖3负荷）
 }
 
 export interface SegmentIncident {
@@ -90,6 +94,30 @@ export interface ApprovalCard {
   status: 'pending' | 'approved' | 'rejected';
 }
 
+export interface MessageQuickAction {
+  label: string;
+  prompt: string;
+  tone?: 'primary' | 'warn' | 'success';
+}
+
+export type MessageWidget =
+  | {
+      kind: 'whatif';
+      title: string;
+      subtitle: string;
+      rows: Array<{ label: string; leftVal: string; rightVal: string; leftPct: number; rightPct: number; delta: string; better: 'left' | 'right' }>;
+      leftLabel: string;
+      rightLabel: string;
+    }
+  | {
+      kind: 'attribution';
+      vehicleId: string;
+      driverName: string;
+      segmentLabel: string;
+      lever: string;
+      bars: Array<{ label: string; pct: number; color: string }>;
+    };
+
 export interface BotMessage {
   id: string;
   roomId: string;
@@ -103,6 +131,8 @@ export interface BotMessage {
   mneme?: string;
   themis?: string;
   approval?: ApprovalCard;
+  actions?: MessageQuickAction[];
+  widget?: MessageWidget;
 }
 
 export interface TwinSnapshot {
@@ -114,6 +144,20 @@ export interface TwinSnapshot {
   topStop: { name: string; pax: number };
   activeIncidents: number;
   autopilot: boolean;
+  focusSummary?: {
+    vehicleId: string;
+    driverName: string;
+    speedKmh: number;
+    recMin: number;
+    recMax: number;
+    socPct: number;
+    complyScore: number;
+    segmentLabel: string;
+    dominantFactor: string;
+    controlLever: string;
+    waterCm: number;
+    waterPenaltyPct: number;
+  };
 }
 
 export interface TwinControlHandle {
@@ -122,12 +166,17 @@ export interface TwinControlHandle {
   setWeather: (w: 'clear' | 'rain' | 'storm') => void;
   setAutopilot: (on: boolean) => void;
   injectScenario: (type: SegmentIncident['type']) => void;
+  clearScenarios: () => void;
   setDirection: (dir: 'up' | 'down') => void;
-  setViewMode: (mode: 'fsd' | 'driver' | 'stop') => void;
+  setViewMode: (mode: 'tri' | 'brain' | 'corridor' | 'fsd' | 'driver' | 'stop' | 'timespace') => void;
   setGpsReplay: (on: boolean) => void;
   setPaused: (paused: boolean) => void;
   setSimSpeed: (sp: 1 | 2 | 4) => void;
   focusBusByQuery: (query: string) => string | null;
+  adoptAllPending: () => number;
+  setAutonomyLevel: (level: 'L2' | 'L3' | 'L4') => void;
+  dispatchBackupSwap: () => string | null;
+  runWhatIf: (horizonMin: number, weatherOverride?: 'clear' | 'rain' | 'storm') => CounterfactualResult;
 }
 
 export interface LiveKpiMetrics {
